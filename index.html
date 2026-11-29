@@ -136,8 +136,13 @@
   .addrow{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
   .addrow .btn{flex:1 1 120px}
   .day-block{margin-bottom:22px}
-  .day-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 2px 10px}
+  .day-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 2px 10px;flex-wrap:wrap}
   .day-head .d-left{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+  .day-acts{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+  .day-acts .btn{min-height:38px;font-size:12.5px;padding:0 11px;border-radius:999px;white-space:nowrap}
+  .day-acts [data-act="say-day"]{min-width:140px;justify-content:center}
+  .day-acts .btn.playing{background:var(--accent);border-color:var(--accent);color:#fff}
+  html[data-theme="dark"] .day-acts .btn.playing{color:#0d1420}
   .day-head .d-date{font-size:15px;font-weight:800}
   .today-tag{
     font-size:11px;font-weight:900;color:#fff;background:var(--accent);
@@ -153,6 +158,7 @@
   @media (min-width:620px){ .cards{grid-template-columns:1fr 1fr} }
 
   .wcard{padding:15px 16px 14px;transition:border-color .15s ease, box-shadow .15s ease}
+  .wcard.playing{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent), var(--shadow);scroll-margin-top:130px}
   html:not([data-theme="dark"]) .wcard.done{border-color:#b7e3c7}
   html[data-theme="dark"] .wcard.done{border-color:#2f5b40}
   .wc-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
@@ -547,6 +553,7 @@
   }
 
   function speak(text, kind) {
+    if (seqPlay.on) stopSeq();
     if (!text) return;
     if (!synth || typeof window.SpeechSynthesisUtterance !== 'function') {
       toast('이 브라우저는 소리 재생을 지원하지 않아요. 크롬이나 삼성 인터넷에서 열어 주세요.', 4000);
@@ -590,6 +597,148 @@
         }
       }, 2400);
     }, 50);
+  }
+
+  /* ── 문장 연속 듣기 ────────────────────── */
+  var SEQ_GAP = 700; // 문장 사이 간격 (ms)
+  var seqPlay = { on: false, date: null, items: [], i: 0, token: 0, timer: null };
+
+  function dayItems(date) {
+    if (date === 'custom') return CUSTOM;
+    return dayWords(date);
+  }
+
+  function updateSeqButtons() {
+    var btns = document.querySelectorAll('[data-act="say-day"]');
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      var on = seqPlay.on && b.getAttribute('data-day') === seqPlay.date;
+      b.classList.toggle('playing', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.textContent = on
+        ? '⏹ 멈춤 (' + Math.min(seqPlay.i + 1, seqPlay.items.length) + '/' + seqPlay.items.length + ')'
+        : '🎧 문장 연속 듣기';
+    }
+  }
+
+  function clearSeqMark() {
+    var els = document.querySelectorAll('.wcard.playing');
+    for (var i = 0; i < els.length; i++) els[i].classList.remove('playing');
+  }
+
+  function markSeqCard(word) {
+    clearSeqMark();
+    if (!word) return;
+    var cards = document.querySelectorAll('#learnBody .wcard');
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].getAttribute('data-word') === word) {
+        cards[i].classList.add('playing');
+        try {
+          cards[i].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch (e) {
+          cards[i].scrollIntoView(false);
+        }
+        break;
+      }
+    }
+  }
+
+  // 연속 듣기를 깔끔하게 마무리한다 (화면 표시·타이머·발화 모두 정리)
+  function stopSeq() {
+    seqPlay.token++;
+    clearTimeout(seqPlay.timer);
+    seqPlay.timer = null;
+    seqPlay.on = false;
+    seqPlay.date = null;
+    seqPlay.items = [];
+    seqPlay.i = 0;
+    clearSeqMark();
+    updateSeqButtons();
+    try { if (synth) synth.cancel(); } catch (e) {}
+  }
+
+  function startSeq(date) {
+    var items = dayItems(date).filter(function (it) { return !!(it && it.sentence); });
+    if (!items.length) { toast('이 날은 들을 예문이 없어요.'); return; }
+    if (seqPlay.on) stopSeq();
+    try { if (synth) synth.cancel(); } catch (e) {}
+    seqPlay.on = true;
+    seqPlay.date = date;
+    seqPlay.items = items;
+    seqPlay.i = 0;
+    var token = ++seqPlay.token;
+    updateSeqButtons();
+    // cancel() 직후 바로 speak()하면 첫 문장이 무시되는 기기가 있어 살짝 띄운다
+    seqPlay.timer = setTimeout(function () { seqStep(token); }, 80);
+  }
+
+  function seqStep(token) {
+    if (!seqPlay.on || token !== seqPlay.token) return;
+    if (seqPlay.i >= seqPlay.items.length) { finishSeq(); return; }
+    var it = seqPlay.items[seqPlay.i];
+    updateSeqButtons();
+    markSeqCard(it.word);
+    seqSpeak(it.sentence, token);
+  }
+
+  function finishSeq() {
+    var n = seqPlay.items.length;
+    stopSeq();
+    toast('🎧 문장 ' + n + '개를 다 들었어요.', 2600);
+  }
+
+  function seqSpeak(text, token) {
+    if (!synth || typeof window.SpeechSynthesisUtterance !== 'function') {
+      toast('이 브라우저는 소리 재생을 지원하지 않아요. 크롬이나 삼성 인터넷에서 열어 주세요.', 4000);
+      stopSeq();
+      return;
+    }
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-US';
+    u.rate = Math.max(0.5, Math.min(1, speed + 0.05));
+    u.pitch = 1;
+    u.volume = 1;
+    refreshVoices();
+    var v = pickVoice();
+    if (v) { u.voice = v; if (v.lang) u.lang = v.lang; }
+
+    var moved = false;
+    var guard = null;
+    function next() {
+      if (moved) return;
+      moved = true;
+      clearTimeout(guard);
+      if (!seqPlay.on || token !== seqPlay.token) return;
+      seqPlay.i++;
+      if (seqPlay.i >= seqPlay.items.length) { finishSeq(); return; }
+      seqPlay.timer = setTimeout(function () { seqStep(token); }, SEQ_GAP);
+    }
+
+    u.onend = next;
+    u.onerror = function (ev) {
+      var err = ev && ev.error ? String(ev.error) : '';
+      if (err === 'canceled' || err === 'interrupted') return;
+      if (err === 'not-allowed') {
+        toast('소리를 재생하려면 화면을 한 번 눌러 주세요.', 3200);
+        stopSeq();
+        return;
+      }
+      next();
+    };
+
+    try {
+      if (synth.paused) { try { synth.resume(); } catch (e2) {} }
+      synth.speak(u);
+    } catch (e) {
+      next();
+      return;
+    }
+
+    // 일부 기기에서 onend가 오지 않아 멈추는 경우를 대비한 안전장치
+    var words = text.split(/\s+/).length;
+    guard = setTimeout(function () {
+      if (!moved) next();
+    }, Math.max(5000, Math.round(words * 900 / u.rate) + 2500));
   }
 
   /* ── 도우미 ───────────────────────────── */
@@ -654,6 +803,7 @@
   /* ── 탭 ───────────────────────────────── */
   var currentTab = 'learn';
   function setTab(name) {
+    if (seqPlay.on) stopSeq();
     currentTab = name;
     var tabs = document.querySelectorAll('.tab');
     for (var i = 0; i < tabs.length; i++) {
@@ -765,6 +915,7 @@
 
   /* ── 학습 탭 ──────────────────────────── */
   function renderLearn() {
+    if (seqPlay.on) stopSeq();
     var body = document.getElementById('learnBody');
     var totalMemo = 0;
     var html = '';
@@ -788,7 +939,10 @@
       html += '<span class="d-date">' + esc(day.label) + ' · ' + day.items.length + '단어</span>';
       html += '<span class="d-prog' + (done === day.items.length ? ' done' : '') + '">외움 ' + done + '/' + day.items.length + '</span>';
       html += '</div>';
+      html += '<div class="day-acts">';
+      html += '<button class="btn small soft" type="button" data-act="say-day" data-day="' + day.date + '">🎧 문장 연속 듣기</button>';
       html += '<button class="btn small soft" type="button" data-act="quiz-day" data-day="' + day.date + '">이 날 시험</button>';
+      html += '</div>';
       html += '</div>';
       html += '<div class="prog"><i style="width:' + pct + '%"></i></div>';
       html += '<div class="cards">';
@@ -1278,6 +1432,11 @@
         if (!sw.sentence) { toast('예문이 없는 단어예요. 단어만 들어 드릴게요.', 2200); speak(sw.word, 'word'); }
         else speak(sw.sentence, 'sentence');
         break;
+      case 'say-day':
+        var sd = t.getAttribute('data-day');
+        if (seqPlay.on && seqPlay.date === sd) { stopSeq(); break; }
+        startSeq(sd);
+        break;
       case 'toggle-add':
         var ab = document.getElementById('addBox');
         var shown = ab.style.display !== 'none';
@@ -1390,6 +1549,7 @@
 
   // 화면 회전/크기 변경 시에도 그대로 동작 (별도 처리 없음)
   window.addEventListener('pageshow', function () { refreshVoices(); });
+  window.addEventListener('pagehide', function () { if (seqPlay.on) stopSeq(); });
 
   /* ── 시작 ─────────────────────────────── */
   renderLearn();
